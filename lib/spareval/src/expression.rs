@@ -1755,7 +1755,37 @@ fn compile_static_pattern_if_exists(
     }
 }
 
+/// The compiled patterns that this thread has seen, by pattern and flags. A query
+/// that is evaluated again (a rule that runs after every change) builds its
+/// expression evaluator again, and building a regex costs far more than a match:
+/// in the web build the debugger's label rules spent more than half of a frame
+/// on it. A `Regex` is a cheap handle to shared state, so the cache hands out
+/// clones. It is cleared when it is full, so a program that makes a pattern of
+/// each value cannot grow it.
+const COMPILED_PATTERNS_MAX: usize = 256;
+
+thread_local! {
+    static COMPILED_PATTERNS: std::cell::RefCell<HashMap<(String, String), Option<Regex>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
 fn compile_pattern(pattern: &str, flags: Option<&str>) -> Option<Regex> {
+    let key = (pattern.to_owned(), flags.unwrap_or_default().to_owned());
+    if let Some(found) = COMPILED_PATTERNS.with(|cache| cache.borrow().get(&key).cloned()) {
+        return found;
+    }
+    let compiled = build_pattern(pattern, flags);
+    COMPILED_PATTERNS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= COMPILED_PATTERNS_MAX {
+            cache.clear();
+        }
+        cache.insert(key, compiled.clone());
+    });
+    compiled
+}
+
+fn build_pattern(pattern: &str, flags: Option<&str>) -> Option<Regex> {
     let mut pattern = Cow::Borrowed(pattern);
     let flags = flags.unwrap_or_default();
     if flags.contains('q') {
@@ -1782,6 +1812,40 @@ fn compile_pattern(pattern: &str, flags: Option<&str>) -> Option<Regex> {
         }
     }
     regex_builder.build().ok()
+}
+
+#[cfg(test)]
+mod pattern_cache_tests {
+    use super::*;
+
+    fn cached() -> usize {
+        COMPILED_PATTERNS.with(|cache| cache.borrow().len())
+    }
+
+    #[test]
+    fn a_pattern_is_compiled_once_and_keyed_by_its_flags() {
+        COMPILED_PATTERNS.with(|cache| cache.borrow_mut().clear());
+        let first = compile_pattern("^a+$", None).unwrap();
+        assert_eq!(cached(), 1);
+        let again = compile_pattern("^a+$", None).unwrap();
+        assert_eq!(cached(), 1, "the same pattern and flags hit the cache");
+        assert!(first.is_match("aaa") && again.is_match("aaa"));
+        let folded = compile_pattern("^a+$", Some("i")).unwrap();
+        assert_eq!(cached(), 2, "other flags are another entry");
+        assert!(folded.is_match("AAA") && !first.is_match("AAA"));
+    }
+
+    #[test]
+    fn an_invalid_pattern_or_flag_stays_invalid_and_the_cache_is_bounded() {
+        COMPILED_PATTERNS.with(|cache| cache.borrow_mut().clear());
+        assert!(compile_pattern("(", None).is_none());
+        assert!(compile_pattern("(", None).is_none());
+        assert!(compile_pattern("a", Some("z")).is_none());
+        for n in 0..COMPILED_PATTERNS_MAX + 10 {
+            assert!(compile_pattern(&format!("^{n}$"), None).is_some());
+        }
+        assert!(cached() <= COMPILED_PATTERNS_MAX, "{} entries", cached());
+    }
 }
 
 /// Equality operator (=)

@@ -35,7 +35,7 @@ use std::hash::{Hash, Hasher};
 use std::iter::{Peekable, empty, once};
 use std::marker::PhantomData;
 use std::rc::Rc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, atomic};
 use std::{fmt, io};
 // TODO: make expression raise error when relevant (storage I/O)
@@ -4694,16 +4694,38 @@ impl Timer {
 /// A token that can be used to mark something as canceled.
 ///
 /// To cancel run [`CancellationToken::cancel`] and to check if the token is canceled run [`CancellationToken::is_cancelled`].
+///
+/// coasys fork: a token can carry a
+/// deadline ([`CancellationToken::with_deadline`]). The evaluator then reads the
+/// clock itself, every `CLOCK_EVERY` checks, and cancels the token when the
+/// deadline has passed. A host with no second thread (a web page) has nothing
+/// else that can raise the flag while a query runs.
 #[derive(Clone, Default)]
 pub struct CancellationToken {
     value: Arc<AtomicBool>,
+    deadline: Option<web_time::Instant>,
+    checks: Arc<AtomicU32>,
 }
+
+/// How many checks of a token with a deadline pass between two reads of the clock.
+const CLOCK_EVERY: u32 = 64;
 
 impl CancellationToken {
     #[inline]
     pub fn new() -> Self {
         Self {
             value: Arc::new(AtomicBool::new(false)),
+            deadline: None,
+            checks: Arc::new(AtomicU32::new(0)),
+        }
+    }
+
+    /// A token that cancels itself when `deadline` has passed, as seen by the
+    /// evaluator that holds it.
+    pub fn with_deadline(deadline: web_time::Instant) -> Self {
+        Self {
+            deadline: Some(deadline),
+            ..Self::new()
         }
     }
 
@@ -4712,16 +4734,65 @@ impl CancellationToken {
         self.value.store(true, atomic::Ordering::Relaxed);
     }
 
+    /// True when the token was cancelled, or its deadline has passed.
     #[inline]
     pub fn is_cancelled(&self) -> bool {
-        self.value.load(atomic::Ordering::Relaxed)
+        if self.value.load(atomic::Ordering::Relaxed) {
+            return true;
+        }
+        match self.deadline {
+            Some(deadline) if web_time::Instant::now() >= deadline => {
+                self.cancel();
+                true
+            }
+            _ => false,
+        }
     }
 
     fn ensure_alive(&self) -> Result<(), QueryEvaluationError> {
-        if self.is_cancelled() {
+        let cancelled = if self.deadline.is_none() {
+            self.value.load(atomic::Ordering::Relaxed)
+        } else if self.value.load(atomic::Ordering::Relaxed) {
+            true
+        } else if self
+            .checks
+            .fetch_add(1, atomic::Ordering::Relaxed)
+            .is_multiple_of(CLOCK_EVERY)
+        {
+            self.is_cancelled()
+        } else {
+            false
+        };
+        if cancelled {
             Err(QueryEvaluationError::Cancelled)
         } else {
             Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+
+    #[test]
+    fn a_token_without_a_deadline_stays_alive_until_cancelled() {
+        let token = CancellationToken::new();
+        token.ensure_alive().unwrap();
+        token.cancel();
+        assert!(token.ensure_alive().is_err());
+    }
+
+    #[test]
+    fn a_token_cancels_itself_when_its_deadline_has_passed() {
+        let token = CancellationToken::with_deadline(web_time::Instant::now());
+        assert!(token.is_cancelled());
+        assert!(token.ensure_alive().is_err());
+        let later = CancellationToken::with_deadline(
+            web_time::Instant::now() + std::time::Duration::from_secs(3600),
+        );
+        for _ in 0..(2 * CLOCK_EVERY) {
+            later.ensure_alive().unwrap();
         }
     }
 }
