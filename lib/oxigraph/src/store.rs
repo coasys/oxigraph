@@ -1036,6 +1036,16 @@ impl Store {
         self.storage.compact()
     }
 
+    /// Changes the `max_open_files` limit (see [`StoreOptions::with_max_open_files`]) of the open
+    /// database: RocksDB resizes its table cache at once. Useful after a bulk load added many
+    /// files to a store opened with a small limit.
+    ///
+    /// Does nothing on an in-memory store.
+    #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+    pub fn set_max_open_files(&self, max_open_files: u32) -> Result<(), StorageError> {
+        self.storage.set_max_open_files(max_open_files)
+    }
+
     /// Creates database backup into the `target_directory`.
     ///
     /// After its creation, the backup is usable using [`Store::open`]

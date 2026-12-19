@@ -164,6 +164,14 @@ impl Storage {
     }
 
     #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+    pub fn set_max_open_files(&self, max_open_files: u32) -> Result<(), StorageError> {
+        match &self.kind {
+            StorageKind::RocksDb(storage) => storage.set_max_open_files(max_open_files),
+            StorageKind::Memory(_) => Ok(()),
+        }
+    }
+
+    #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
     pub fn backup(&self, target_directory: &Path) -> Result<(), StorageError> {
         match &self.kind {
             #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
