@@ -16,7 +16,7 @@ use std::borrow::Borrow;
 use std::cmp::min;
 use std::collections::HashMap;
 use std::error::Error;
-use std::ffi::CString;
+use std::ffi::{CString, c_int};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
@@ -590,6 +590,20 @@ impl Db {
                 db.cf_handles.len().try_into().unwrap()
             ))
         }?;
+        Ok(())
+    }
+
+    /// Sets RocksDB's `max_open_files` on the open database. RocksDB resizes the table cache
+    /// to `max_open_files - 10` at once.
+    pub fn set_max_open_files(&self, max_open_files: u32) -> Result<(), StorageError> {
+        let DbKind::ReadWrite(db) = &self.inner else {
+            return Err(StorageError::Other(
+                "Options can only be set on read-write instances".into(),
+            ));
+        };
+        let max_open_files = c_int::try_from(max_open_files)
+            .map_err(|_| StorageError::Other("max_open_files is too large".into()))?;
+        unsafe { ffi_result!(oxrocksdb_set_max_open_files(db.db, max_open_files)) }?;
         Ok(())
     }
 

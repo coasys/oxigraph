@@ -406,6 +406,10 @@ impl RocksDbStorage {
         self.db.flush()
     }
 
+    pub fn set_max_open_files(&self, max_open_files: u32) -> Result<(), StorageError> {
+        self.db.set_max_open_files(max_open_files)
+    }
+
     pub fn compact(&self) -> Result<(), StorageError> {
         self.db.compact(&self.default_cf)?;
         self.db.compact(&self.gspo_cf)?;
