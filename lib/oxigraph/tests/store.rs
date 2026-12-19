@@ -13,7 +13,7 @@ use std::error::Error;
 #[cfg(all(target_os = "linux", feature = "rocksdb"))]
 use std::fs::remove_dir_all;
 #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
-use std::fs::{File, create_dir_all, read_dir, remove_dir};
+use std::fs::{File, create_dir_all, read_dir, read_to_string, remove_dir};
 #[cfg(all(
     target_os = "linux",
     target_pointer_width = "64",
@@ -168,6 +168,34 @@ fn test_load_graph_on_disk_with_options() -> Result<(), Box<dyn Error>> {
         assert!(store.contains(q)?);
     }
     store.validate()?;
+    Ok(())
+}
+
+#[test]
+#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+fn test_set_max_open_files_on_an_open_store() -> Result<(), Box<dyn Error>> {
+    let dir = TempDir::new()?;
+    let store = Store::open_with_options(&dir, StoreOptions::default().with_max_open_files(128))?;
+    store.load_from_reader(RdfFormat::Turtle, DATA.as_bytes())?;
+    store.set_max_open_files(1000)?;
+    // RocksDB writes the changed options to a new OPTIONS file.
+    let mut options = Vec::new();
+    for entry in read_dir(dir.path())? {
+        let path = entry?.path();
+        if path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("OPTIONS-"))
+        {
+            options.push(read_to_string(path)?);
+        }
+    }
+    assert!(
+        options.iter().any(|o| o.contains("max_open_files=1000")),
+        "no OPTIONS file holds the new limit"
+    );
+    for q in quads(GraphNameRef::DefaultGraph) {
+        assert!(store.contains(q)?);
+    }
     Ok(())
 }
 

@@ -17,6 +17,11 @@ extern ROCKSDB_LIBRARY_API void oxrocksdb_ingest_external_files(
     rocksdb_t* db, const rocksdb_ingestexternalfilearg_t* list,
     const size_t list_len, char** errptr);
 
+// DB::SetDBOptions for max_open_files: resizes the table cache of an open
+// database. rocksdb_set_options only sets column family options.
+extern ROCKSDB_LIBRARY_API void oxrocksdb_set_max_open_files(
+    rocksdb_t* db, int max_open_files, char** errptr);
+
 extern ROCKSDB_LIBRARY_API rocksdb_iterator_t*
 oxrocksdb_writebatch_wi_create_iterator_with_base_readopts_cf(
     rocksdb_writebatch_wi_t* wbwi, rocksdb_iterator_t* base_iterator,

@@ -73,6 +73,13 @@ void oxrocksdb_ingest_external_files(
   SaveError(errptr, db->rep->IngestExternalFiles(args));
 }
 
+void oxrocksdb_set_max_open_files(rocksdb_t* db, int max_open_files,
+                                  char** errptr) {
+  SaveError(errptr,
+            db->rep->SetDBOptions(
+                {{"max_open_files", std::to_string(max_open_files)}}));
+}
+
 rocksdb_iterator_t*
 oxrocksdb_writebatch_wi_create_iterator_with_base_readopts_cf(
     rocksdb_writebatch_wi_t* wbwi, rocksdb_iterator_t* base_iterator,
