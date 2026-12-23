@@ -37,14 +37,20 @@ pub const DEFAULT_BULK_LOAD_BATCH_SIZE: usize = 1_000_000;
 pub(crate) struct StorageOptions {
     max_open_files: Option<i32>,
     fd_reserve: Option<u32>,
+    max_total_wal_size: Option<u64>,
 }
 
 #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
 impl StorageOptions {
-    pub(crate) fn new(max_open_files: Option<i32>, fd_reserve: Option<u32>) -> Self {
+    pub(crate) fn new(
+        max_open_files: Option<i32>,
+        fd_reserve: Option<u32>,
+        max_total_wal_size: Option<u64>,
+    ) -> Self {
         Self {
             max_open_files,
             fd_reserve,
+            max_total_wal_size,
         }
     }
 }
@@ -85,6 +91,7 @@ impl Storage {
                 RocksDbStorageOptions {
                     max_open_files: options.max_open_files,
                     fd_reserve: options.fd_reserve,
+                    max_total_wal_size: options.max_total_wal_size,
                 },
             )?),
         })

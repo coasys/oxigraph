@@ -199,6 +199,66 @@ fn test_set_max_open_files_on_an_open_store() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Sum of the sizes of the RocksDB write-ahead log files (`*.log`) in `dir`.
+#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+fn wal_bytes(dir: &std::path::Path) -> Result<u64, Box<dyn Error>> {
+    let mut total = 0;
+    for entry in read_dir(dir)? {
+        let entry = entry?;
+        if entry.path().extension().is_some_and(|e| e == "log") {
+            total += entry.metadata()?.len();
+        }
+    }
+    Ok(total)
+}
+
+/// Writes 100 batches of 500 quads into one named graph, after one write that touches the
+/// rarely written `graphs` column family, and returns the largest WAL total seen after any
+/// batch. The write buffers never fill, so only the WAL bound can flush.
+#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+fn max_wal_bytes_after_heavy_writes(options: StoreOptions) -> Result<u64, Box<dyn Error>> {
+    let dir = TempDir::new()?;
+    let store = Store::open_with_options(&dir, options)?;
+    let graph = NamedNode::new_unchecked("http://example.com/derived");
+    store.insert_named_graph(&graph)?;
+    let payload = "x".repeat(200);
+    let mut max_wal = 0;
+    for batch in 0..100 {
+        let quads = (0..500).map(|i| {
+            Quad::new(
+                NamedNode::new_unchecked(format!("http://example.com/s{batch}-{i}")),
+                NamedNode::new_unchecked("http://example.com/p"),
+                Literal::new_simple_literal(format!("{payload}{batch}-{i}")),
+                graph.clone(),
+            )
+        });
+        store.extend(quads)?;
+        max_wal = max_wal.max(wal_bytes(dir.path())?);
+    }
+    Ok(max_wal)
+}
+
+#[test]
+#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+fn test_max_total_wal_size_bounds_the_write_ahead_log() -> Result<(), Box<dyn Error>> {
+    const BOUND: u64 = 4 * 1024 * 1024;
+    let unbounded = max_wal_bytes_after_heavy_writes(StoreOptions::default())?;
+    let bounded =
+        max_wal_bytes_after_heavy_writes(StoreOptions::default().with_max_total_wal_size(BOUND))?;
+    // Without the option nothing flushes the memtables, so every write stays in the log.
+    assert!(
+        unbounded > 6 * BOUND,
+        "the unbounded log only grew to {unbounded} bytes"
+    );
+    // RocksDB flushes in the background and a write batch cannot be split, so the old log
+    // lives on until its flush ends while the new one fills: the log stays within a few bounds.
+    assert!(
+        bounded < 4 * BOUND,
+        "the bounded log grew to {bounded} bytes, bound {BOUND}"
+    );
+    Ok(())
+}
+
 #[test]
 fn test_bulk_load_graph() -> Result<(), Box<dyn Error>> {
     let store = Store::new()?;

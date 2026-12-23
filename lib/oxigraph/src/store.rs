@@ -111,6 +111,7 @@ pub struct Store {
 pub struct StoreOptions {
     max_open_files: Option<StoreMaxOpenFiles>,
     fd_reserve: Option<u32>,
+    max_total_wal_size: Option<u64>,
 }
 
 #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
@@ -147,6 +148,26 @@ impl StoreOptions {
         self.fd_reserve = Some(fd_reserve);
         self
     }
+
+    /// Bounds the total size of the RocksDB write-ahead log (RocksDB `max_total_wal_size`).
+    ///
+    /// Once the WAL files together pass `max_total_wal_size` bytes, RocksDB flushes the column
+    /// families that hold the oldest WAL and deletes that WAL. Without the option RocksDB's
+    /// bound is 4 times the sum of every column family's write buffer capacity, and a column
+    /// family that is rarely written keeps every older WAL file alive, so the log can grow
+    /// to many times the size of the data.
+    ///
+    /// The option also turns on RocksDB's atomic flush: all column families flush and commit
+    /// together, so the oldest WAL is released when the flush ends. (Flushed one by one, the
+    /// concurrent flushes can leave it marked as needed and the bound never frees it.)
+    ///
+    /// A single write is never split: one large transaction can take the log above the bound
+    /// until the next flush. The default (unset) keeps RocksDB's own bound.
+    #[must_use]
+    pub fn with_max_total_wal_size(mut self, max_total_wal_size: u64) -> Self {
+        self.max_total_wal_size = Some(max_total_wal_size);
+        self
+    }
 }
 
 #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
@@ -160,6 +181,7 @@ impl From<StoreOptions> for StorageOptions {
                     StoreMaxOpenFiles::Unlimited => -1,
                 }),
             value.fd_reserve,
+            value.max_total_wal_size,
         )
     }
 }

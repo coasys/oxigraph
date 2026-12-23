@@ -50,6 +50,7 @@ pub struct ColumnFamilyDefinition {
 pub struct DbOptions {
     pub max_open_files: Option<i32>,
     pub fd_reserve: Option<u32>,
+    pub max_total_wal_size: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -339,6 +340,13 @@ impl Db {
                 )
                 .inspect_err(|_| rocksdb_options_destroy(options))?;
                 rocksdb_options_set_max_open_files(options, max_open_files);
+            }
+            if let Some(max_total_wal_size) = db_options.max_total_wal_size {
+                rocksdb_options_set_max_total_wal_size(options, max_total_wal_size);
+                // Flush all column families together. Flushed one by one, concurrent
+                // flushes can leave the oldest log file marked as still needed, and the
+                // bound then never releases it.
+                rocksdb_options_set_atomic_flush(options, 1);
             }
             rocksdb_options_set_info_log_level(options, 2); // We only log warnings
             rocksdb_options_set_max_log_file_size(options, 1024 * 1024); // Only 1MB log size
