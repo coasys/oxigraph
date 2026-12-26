@@ -407,6 +407,12 @@ impl Db {
                 let options = rocksdb_options_create_copy(base_options);
                 if !cf.use_iter {
                     rocksdb_options_optimize_for_point_lookup(options, 128);
+                    // `optimize_for_point_lookup` sets a memtable prefix bloom of 2 % of the
+                    // write buffer. RocksDB allocates that bloom with every memtable, so each
+                    // store pays for it (about 2.5 MiB of RSS) even when it is empty. Hosts
+                    // that open one store per perspective pay it once per perspective. Point
+                    // lookups keep the SST bloom filters, so the memtable bloom is turned off.
+                    rocksdb_options_set_memtable_prefix_bloom_size_ratio(options, 0.0);
                 }
                 if cf.min_prefix_size > 0 {
                     rocksdb_options_set_prefix_extractor(
@@ -1361,6 +1367,35 @@ mod tests {
     use super::*;
     use std::io::ErrorKind;
     use tempfile::TempDir;
+
+    #[test]
+    fn point_lookup_column_family_has_no_memtable_bloom() {
+        // `optimize_for_point_lookup` sets the ratio to 0.02: every memtable then allocates a bloom
+        // of 2 % of the write buffer, even when the store is empty.
+        let ratio_of = |use_iter: bool| unsafe {
+            let base_options = rocksdb_options_create();
+            let (_, _, options) = Db::column_families_names_and_options(
+                vec![ColumnFamilyDefinition {
+                    name: "cf",
+                    use_iter,
+                    min_prefix_size: 0,
+                    unordered_writes: false,
+                    #[cfg(feature = "aux-kv")]
+                    uint64_add_merge: false,
+                }],
+                base_options,
+            );
+            // The first options belong to "cf"; the list ends with the added "default" family.
+            let ratio = rocksdb_options_get_memtable_prefix_bloom_size_ratio(options[0]);
+            for o in options {
+                rocksdb_options_destroy(o);
+            }
+            rocksdb_options_destroy(base_options);
+            ratio
+        };
+        assert_eq!(ratio_of(false), 0.0);
+        assert_eq!(ratio_of(true), 0.0);
+    }
 
     #[test]
     fn max_open_files_from_fd_limit_default_reserve() {
